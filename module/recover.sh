@@ -36,7 +36,7 @@ while [ "$attempt" -lt 5 ]; do
   [ "$attempt" -ge 5 ] || sleep 2
 done
 if [ "$components_restored:$firewall_cleanup:$data_cleanup" = "0:0:0" ]; then
-  rm -f "$STATE_DIR/uninstall.pending" "$STATE_DIR/hosts.mode" "$STATE_DIR/hosts.reason" "$STATE_DIR/hosts.boot" "$STATE_DIR/firewall.last" "$STATE_DIR/firewall.boot"
+  rm -f "$STATE_DIR/uninstall.pending" "$STATE_DIR/hosts.mode" "$STATE_DIR/hosts.reason" "$STATE_DIR/hosts.boot" "$STATE_DIR/firewall.last" "$STATE_DIR/firewall.boot" "$STATE_DIR/dm.boot" "$STATE_DIR/discovered-paths.list"
   log_event "RESTORE-DONE"
   echo "组件已恢复，UID 后备规则已清理；hosts 与目录遮蔽随重启撤销。"
 else
