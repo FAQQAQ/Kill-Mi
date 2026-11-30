@@ -65,7 +65,9 @@ BEGIN {
         }
         next
     }
-    if (listing && (line == component || line == short)) found = 1
+    tok = line
+    sub(/[ \t].*$/, "", tok)
+    if (listing && (tok == component || tok == short)) found = 1
     if (!in_user) next
     read_installed(line)
     if (section != "" && indent <= section_indent) section = ""
@@ -74,7 +76,7 @@ BEGIN {
         section_indent = indent
         next
     }
-    if ((line == cls || line == component || line == short) && section != "") {
+    if ((tok == cls || tok == component || tok == short) && section != "") {
         if (section == "enabled") enabled = 1
         if (section == "disabled") disabled = 1
     }
