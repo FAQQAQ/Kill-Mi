@@ -2,19 +2,12 @@
 MODDIR=${0%/*}
 . "$MODDIR/lib.sh"
 . "$MODDIR/data-mask.sh"
-echo "--- 目录遮蔽（当前进程视角）---"
+echo "--- 标准目录遮蔽（当前进程视角）---"
 while IFS= read -r relative; do
   [ -n "$relative" ] || continue
-  case "$relative" in
-    system/product/*)
-      if [ -d /product ]; then target="/product/${relative#system/product/}"
-      else target="/$relative"; fi
-      ;;
-    system/*) target="/$relative" ;;
-    *) echo "UNKNOWN: 非预期目录条目"; continue ;;
-  esac
+  target=$(dm_std_dir_target "$relative") || { echo "UNKNOWN: 非预期目录条目"; continue; }
   if [ ! -d "$target" ]; then
-    echo "UNKNOWN: $target 未找到"
+    echo "ABSENT: $target 目录不存在"
   else
     visible=$(find "$target" -type f -name '*.apk' -print 2>/dev/null)
     result=$?
@@ -29,36 +22,34 @@ while IFS= read -r relative; do
   fi
 done < "$MODDIR/masked-directories.list"
 echo
-echo "--- 三个关联包的系统登记路径 ---"
-for package in com.mobiletools.systemhelper com.miui.guardprovider com.xiaomi.trustservice; do
+echo "--- 五个目标包的系统登记路径 ---"
+while IFS= read -r package; do
+  [ -n "$package" ] || continue
   paths=$(pm path --user 0 "$package" 2>/dev/null)
   if rt_lines "$paths" | grep -q '^package:'; then
-    echo "$package:"
-    rt_lines "$paths"
-    if rt_lines "$paths" | grep -q '^package:/data/app/'; then
-      echo "WARN: 存在登记的 /data/app 更新副本，预装目录遮蔽不足以确认它已消失"
-    else
-      :
-    fi
+    echo "WARN: $package 仍存在登记路径："
+    rt_lines "$paths" | sed 's/^/  /'
   else
-    echo "$package: 未返回路径"
+    echo "OK: $package 未登记（已遮蔽或不存在）"
   fi
-done
+done < "$MODDIR/masked-packages.list"
 echo
-echo "--- 更新及预置来源目录 ---"
+echo "--- 本次启动补位挂载（tmpfs）---"
 current_paths=$(dm_current_paths 2>/dev/null)
 if [ -n "$current_paths" ]; then
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    for package in com.mobiletools.systemhelper com.miui.guardprovider com.xiaomi.trustservice com.miui.analytics com.xiaomi.registration; do
-      if dm_valid_owned_path "$package" "$path"; then
-        echo "EMPTY: $path"
-        break
-      fi
-    done
+    echo "EMPTY: $path"
   done <<__CURRENT_MASK_PATHS__
 $current_paths
 __CURRENT_MASK_PATHS__
 else
-  echo "本次启动无额外目录挂载。"
+  echo "本次启动无需补位挂载（原生挂载器已覆盖或无额外路径）。"
+fi
+echo
+echo "--- 运行时已探测路径缓存 ---"
+if [ -s "$STATE_DIR/discovered-paths.list" ]; then
+  cat "$STATE_DIR/discovered-paths.list"
+else
+  echo "无额外探测路径记录。"
 fi
