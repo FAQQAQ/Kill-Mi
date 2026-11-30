@@ -1,28 +1,36 @@
 #!/system/bin/sh
-# Source after lib.sh. Boot apply is a singleton; cleanup uses the module lock.
+# Source after lib.sh. Dynamic path discovery and neutral tmpfs fallback masking.
 DM_APP_ROOT=/data/app
 DM_MOUNTINFO=/proc/self/mountinfo
 DM_BOOTID=/proc/sys/kernel/random/boot_id
-DM_SOURCE=xsof_guard_mask
-# Empty in production; local mock tests may explicitly set a temporary prefix.
-DM_EXTRA_TEST_ROOT=""
+DM_SOURCE=tmpfs
+DM_DISCOVERED_FILE="$STATE_DIR/discovered-paths.list"
+
 dm_active() {
   [ ! -f "$MODULE_DIR/disable" ] && [ ! -f "$MODULE_DIR/remove" ] || return 1
   [ -f "$STATE_DIR/uninstall.pending" ] || return 0
   case "$(cat "$MODDIR/reinstall.hosts-mode" 2>/dev/null)" in 0|1) return 0 ;; *) return 1 ;; esac
 }
+
 dm_allowed_package() {
   case "$1" in
     com.miui.guardprovider|com.mobiletools.systemhelper|com.xiaomi.trustservice|com.miui.analytics|com.xiaomi.registration) return 0 ;;
     *) return 1 ;;
   esac
 }
+
 dm_namespace_ok() {
   local current global
   current=$(readlink /proc/self/ns/mnt 2>/dev/null)
   global=$(readlink /proc/1/ns/mnt 2>/dev/null)
   [ -n "$current" ] && [ "$current" = "$global" ]
 }
+
+dm_get_boot() {
+  DM_THIS_BOOT=$(cat "$DM_BOOTID" 2>/dev/null)
+  case "$DM_THIS_BOOT" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
+}
+
 dm_root_ok() {
   local canonical
   [ -d "$DM_APP_ROOT" ] && [ ! -L "$DM_APP_ROOT" ] &&
@@ -30,52 +38,44 @@ dm_root_ok() {
   canonical=$(cd "$DM_APP_ROOT" 2>/dev/null && pwd -P) || return 1
   [ "$canonical" = "$DM_APP_ROOT" ]
 }
-dm_valid_path() {
-  local package="$1" path="$2" relative parent basename suffix canonical
-  dm_allowed_package "$package" || return 1
-  case "$path" in ''|*[!A-Za-z0-9_./=+~-]*) return 1 ;; esac
-  case "$path" in "$DM_APP_ROOT"/*) relative=${path#"$DM_APP_ROOT"/} ;; *) return 1 ;; esac
-  case "$relative" in
-    "$package"-*) case "$relative" in */*) return 1 ;; esac ;;
-    '~~'*/*)
-      parent=${relative%/*}
-      case "$parent" in */*|'~~') return 1 ;; esac
-      basename=${relative##*/}
-      case "$basename" in "$package"-*) ;; *) return 1 ;; esac
-      [ ! -L "$DM_APP_ROOT/$parent" ] || return 1
+
+# Validate that a directory is a safe leaf app directory (never a partition/container root).
+dm_safe_target_dir() {
+  local path="$1" parent canonical relative
+  case "$path" in
+    ''|*[!A-Za-z0-9_./=+~-]*|*..*|*com.qualcomm.qti.services.systemhelper*) return 1 ;;
+  esac
+  # Reject known container roots
+  case "$path" in
+    /|/system|/system/app|/system/priv-app|/system/product|/system/product/app|/system/product/priv-app|\
+    /product|/product/app|/product/priv-app|/product/pangu|/product/pangu/system|/product/pangu/system/app|/product/pangu/system/priv-app|\
+    /system_ext|/system_ext/app|/system_ext/priv-app|/vendor|/vendor/app|/vendor/priv-app|/odm|/odm/app|/odm/priv-app|\
+    /mi_ext|/mi_ext/system|/mi_ext/system/app|/mi_ext/system/priv-app|/mi_ext/product|/mi_ext/product/app|/mi_ext/product/priv-app|\
+    /mnt/vendor/mi_ext|/mnt/vendor/mi_ext/system|/mnt/vendor/mi_ext/system/app|/mnt/vendor/mi_ext/system/priv-app|\
+    /cust|/cust/app|/data|/data/app|/data/app-private|/data/preloads|/data/preinstall|/data/miui|/data/miui/app)
+      return 1 ;;
+  esac
+  # Must live under an allowed app partition prefix
+  case "$path" in
+    /data/app/*)
+      relative=${path#/data/app/}
+      case "$relative" in
+        '~~'*/*)
+          case "${relative#*/}" in ''|*/*) return 1 ;; esac ;;
+        */*) return 1 ;;
+        '~~'*) return 1 ;;
+      esac
+      ;;
+    /system/app/*|/system/priv-app/*|/system/product/app/*|/system/product/priv-app/*|\
+    /product/app/*|/product/priv-app/*|/product/pangu/*|\
+    /system_ext/app/*|/system_ext/priv-app/*|\
+    /mi_ext/*|/mnt/vendor/mi_ext/*|\
+    /vendor/app/*|/vendor/priv-app/*|/odm/app/*|/odm/priv-app/*|\
+    /cust/app/*|/data/preloads/*|/data/preinstall/*|/data/miui/app/*)
       ;;
     *) return 1 ;;
   esac
-  basename=${path##*/}
-  suffix=${basename#"$package"-}
-  case "$suffix" in ''|*[!A-Za-z0-9_=+-]*) return 1 ;; esac
-  [ -d "$path" ] && [ ! -L "$path" ] || return 1
-  canonical=$(cd "$path" 2>/dev/null && pwd -P) || return 1
-  [ "$canonical" = "$path" ]
-}
-dm_extra_row_allowed() {
-  case "$1|$2|$3|$4" in
-    'com.mobiletools.systemhelper|/mi_ext/system/priv-app/com.mobiletools.systemhelper|com.mobiletools.systemhelper.apk|42fbfebedd8711b2ca22d3d969324f7ed7c757d838e143bf6cf4d2e8e1ed8556'|\
-    'com.mobiletools.systemhelper|/mnt/vendor/mi_ext/system/priv-app/com.mobiletools.systemhelper|com.mobiletools.systemhelper.apk|42fbfebedd8711b2ca22d3d969324f7ed7c757d838e143bf6cf4d2e8e1ed8556'|\
-    'com.mobiletools.systemhelper|/product/pangu/system/priv-app/SystemHelper|SystemHelper.apk|1de8d965e295db27e189aa179cdb45438d7f759cffbb43ce55f840b614ff6c65'|\
-    'com.mobiletools.systemhelper|/mi_ext/system/priv-app/SystemHelper|SystemHelper.apk|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'|\
-    'com.mobiletools.systemhelper|/mnt/vendor/mi_ext/system/priv-app/SystemHelper|SystemHelper.apk|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'|\
-    'com.mobiletools.systemhelper|/system/priv-app/SystemHelper|SystemHelper.apk|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'|\
-    'com.miui.analytics|/data/app/vmdl1090565328.tmp|m.apk|a3656199f013e2f68bc20022f941122a13ce99e33c5df1cef054c9267189d73f') return 0 ;;
-    *) return 1 ;;
-  esac
-}
-dm_extra_actual() {
-  case "$DM_EXTRA_TEST_ROOT" in
-    "") printf '%s\n' "$1" ;;
-    /*) printf '%s%s\n' "$DM_EXTRA_TEST_ROOT" "$1" ;;
-    *) return 1 ;;
-  esac
-}
-dm_extra_directory_ok() {
-  local path="$1" parent canonical
-  case "$path" in ''|*[!A-Za-z0-9_./=+~-]*) return 1 ;; esac
-  [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] || return 1
+  [ -d "$path" ] && [ ! -L "$path" ] && [ -r "$path" ] && [ -x "$path" ] || return 1
   parent="$path"
   while [ "$parent" != / ]; do
     [ ! -L "$parent" ] || return 1
@@ -85,263 +85,294 @@ dm_extra_directory_ok() {
   canonical=$(cd "$path" 2>/dev/null && pwd -P) || return 1
   [ "$canonical" = "$path" ]
 }
-dm_extra_hash_ok() {
-  local path="$1" apk="$2" expected="$3" result actual
-  [ -f "$path/$apk" ] && [ ! -L "$path/$apk" ] || return 1
-  if command -v sha256sum >/dev/null 2>&1; then
-    result=$(sha256sum "$path/$apk" 2>/dev/null) || return 1
-  elif [ -n "$RT_BB" ]; then
-    result=$("$RT_BB" sha256sum "$path/$apk" 2>/dev/null) || return 1
-  else return 1; fi
-  actual=${result%% *}
-  [ "$actual" = "$expected" ]
+
+dm_has_apk() {
+  local path="$1" found
+  [ -d "$path" ] || return 1
+  found=$(find "$path" -maxdepth 2 -type f -name '*.apk' -print 2>/dev/null | head -1)
+  [ -n "$found" ]
 }
-dm_valid_any() {
-  local package="$1" path="$2" row_package logical apk expected extra actual
-  dm_allowed_package "$package" || return 1
-  if dm_root_ok && dm_valid_path "$package" "$path"; then return 0; fi
-  [ -r "$MODDIR/extra-mask-paths.list" ] || return 1
-  while read -r row_package logical apk expected extra; do
-    [ -n "$row_package" ] || continue
-    [ -z "$extra" ] && dm_extra_row_allowed "$row_package" "$logical" "$apk" "$expected" || continue
-    [ "$row_package" = "$package" ] || continue
-    actual=$(dm_extra_actual "$logical") || continue
-    [ "$path" = "$actual" ] || continue
-    dm_extra_directory_ok "$path" && return 0
-  done < "$MODDIR/extra-mask-paths.list"
+
+dm_read_selinux_context() {
+  local path="$1" line ctx
+  line=$(LC_ALL=C ls -ldZ "$path" 2>/dev/null)
+  ctx=$(printf '%s\n' "$line" | awk '{ for (i=1; i<=NF; i++) if ($i ~ /^u:object_r:[^:]+:s0/) { print $i; exit } }')
+  if [ -n "$ctx" ]; then
+    printf '%s\n' "$ctx"
+    return 0
+  fi
+  case "$path" in
+    /data/app/*) printf 'u:object_r:apk_data_file:s0\n' ;;
+    *) printf 'u:object_r:system_file:s0\n' ;;
+  esac
+}
+
+dm_susfs_hide_mount() {
+  local path="$1" bin
+  for bin in /data/adb/ksu/bin/ksu_susfs /data/adb/ap/bin/ksu_susfs /system/bin/ksu_susfs; do
+    if [ -x "$bin" ]; then
+      "$bin" add_sus_mount "$path" >/dev/null 2>&1 || :
+      return 0
+    fi
+  done
+}
+
+dm_is_tmpfs_mounted() {
+  local path="$1"
+  [ -r "$DM_MOUNTINFO" ] || return 1
+  awk -v path="$path" '
+    NF {
+      sep=0
+      for (i=7; i<=NF; i++) if ($i == "-") { sep=i; break }
+      if (sep && $5 == path && $(sep+1) == "tmpfs") { found=1; exit }
+    }
+    END { exit !found }' "$DM_MOUNTINFO" 2>/dev/null
+}
+
+dm_add_record() {
+  local package="$1" path="$2"
+  case "
+$DM_RECORDS
+" in
+    *"
+$DM_THIS_BOOT $package $path
+"*) return 0 ;;
+  esac
+  if [ -n "$DM_RECORDS" ]; then
+    DM_RECORDS="$DM_RECORDS
+$DM_THIS_BOOT $package $path"
+  else
+    DM_RECORDS="$DM_THIS_BOOT $package $path"
+  fi
+}
+
+dm_load_existing_records() {
+  local boot pkg path
+  DM_RECORDS=""
+  [ -f "$STATE_DIR/dm.boot" ] || return 0
+  while read -r boot pkg path; do
+    [ "$boot" = "$DM_THIS_BOOT" ] && [ -n "$pkg" ] && [ -n "$path" ] || continue
+    dm_add_record "$pkg" "$path"
+  done < "$STATE_DIR/dm.boot"
+}
+
+dm_write_records() {
+  if [ -z "$DM_RECORDS" ]; then
+    rm -f "$STATE_DIR/dm.boot"
+    return 0
+  fi
+  rt_lines "$DM_RECORDS" > "$STATE_DIR/dm.boot.tmp.$$" &&
+    chmod 0600 "$STATE_DIR/dm.boot.tmp.$$" &&
+    mv -f "$STATE_DIR/dm.boot.tmp.$$" "$STATE_DIR/dm.boot"
+}
+
+dm_mount_one() {
+  local package="$1" path="$2" ctx
+  [ -e "$path" ] || return 0
+  dm_safe_target_dir "$path" || return 0
+  if dm_is_tmpfs_mounted "$path"; then
+    dm_add_record "$package" "$path"
+    return 0
+  fi
+  # Skip mounting if directory already has no visible APK (e.g. handled by REPLACE/OverlayFS).
+  dm_has_apk "$path" || return 0
+  dm_active || return 1
+  ctx=$(dm_read_selinux_context "$path")
+  if mount -t tmpfs -o mode=0755,nodev,nosuid,noexec "$DM_SOURCE" "$path" >/dev/null 2>&1; then
+    [ -z "$ctx" ] || chcon "$ctx" "$path" >/dev/null 2>&1 || :
+    dm_susfs_hide_mount "$path"
+    dm_add_record "$package" "$path"
+    log_event "MASK mounted tmpfs on $path ($package)"
+    return 0
+  fi
+  log_event "FAIL mount tmpfs on $path ($package)"
   return 1
 }
-dm_valid_owned_path() {
-  local package="$1" path="$2" state relative parent uuid basename suffix canonical
-  dm_allowed_package "$package" && dm_namespace_ok || return 1
-  state=$(dm_mount_state "$path")
-  case "$state" in owned|owned-unsafe) ;; *) return 1 ;; esac
-  dm_valid_any "$package" "$path" && return 0
-  # PackageManager can rename an already covered update's parent after scanning
-  # it. This exception only recognizes our existing mount, never a new target.
-  dm_root_ok || return 1
-  case "$path" in ''|*[!A-Za-z0-9_./=+~-]*) return 1 ;; esac
-  case "$path" in "$DM_APP_ROOT"/*) relative=${path#"$DM_APP_ROOT"/} ;; *) return 1 ;; esac
-  case "$relative" in */*) ;; *) return 1 ;; esac
-  parent=${relative%/*}
-  basename=${relative##*/}
-  case "$parent" in */*) return 1 ;; *==deleted==) uuid=${parent%==deleted==} ;; *) return 1 ;; esac
-  rt_lines "$uuid" | awk '
-    { n=split($0,a,"-"); if(n!=5 || length(a[1])!=8 || length(a[2])!=4 ||
-      length(a[3])!=4 || length(a[4])!=4 || length(a[5])!=12) exit 1
-      for(i=1;i<=n;i++) if(a[i] !~ /^[0-9a-fA-F]+$/) exit 1
-      found=1 }
-    END { if(!found) exit 1 }' || return 1
-  case "$basename" in "$package"-*) suffix=${basename#"$package"-} ;; *) return 1 ;; esac
-  case "$suffix" in ''|*[!A-Za-z0-9_=+-]*) return 1 ;; esac
-  [ -d "$path" ] && [ ! -L "$path" ] && [ ! -L "$DM_APP_ROOT/$parent" ] || return 1
-  canonical=$(cd "$path" 2>/dev/null && pwd -P) || return 1
-  [ "$canonical" = "$path" ]
-}
-dm_current_paths() {
-  dm_namespace_ok && [ -r "$DM_MOUNTINFO" ] || return 1
-  awk -v source="$DM_SOURCE" '
-    NF {
-      lines++; separator=0
-      for(i=7;i<=NF;i++) if($i=="-") {
-        separator=i
-        if($(i+1)=="tmpfs" && $(i+2)==source && !seen[$5]++) print $5
-        break
-      }
-      if($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+:[0-9]+$/ ||
-         !separator || NF<separator+3) bad=1
-    }
-    END { if(!lines || bad) exit 1 }' "$DM_MOUNTINFO" 2>/dev/null
-}
-dm_apply_extra() {
-  local package logical apk expected extra path state failed=0
-  [ -r "$MODDIR/extra-mask-paths.list" ] || return 1
-  while read -r package logical apk expected extra; do
-    [ -n "$package" ] || continue
-    if [ -n "$extra" ] || ! dm_extra_row_allowed "$package" "$logical" "$apk" "$expected"; then failed=1; continue; fi
-    path=$(dm_extra_actual "$logical") || { failed=1; continue; }
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    dm_extra_directory_ok "$path" || { failed=1; continue; }
-    state=$(dm_mount_state "$path")
-    case "$state" in
-      owned) dm_add_record "$package" "$path"; continue ;;
-      none) ;;
-      *) failed=1; continue ;;
-    esac
-    # A shared-propagation alias can already be covered by the preceding row.
-    # Its now-hidden APK must not be re-read before recognizing that mount.
-    dm_extra_hash_ok "$path" "$apk" "$expected" || { failed=1; continue; }
-    dm_active || { failed=1; break; }
-    if mount -t tmpfs -o mode=0755,nodev,nosuid,noexec "$DM_SOURCE" "$path" >/dev/null 2>&1; then
-      state=$(dm_mount_state "$path")
-      if [ "$state" = "owned" ]; then dm_add_record "$package" "$path"; else failed=1; fi
-    else failed=1; fi
-  done < "$MODDIR/extra-mask-paths.list"
-  return "$failed"
-}
-dm_extra_status() {
-  local package="$1" row_package logical apk expected extra path state seen=0 uncovered=0 unknown=0
-  dm_allowed_package "$package" && dm_namespace_ok && [ -r "$MODDIR/extra-mask-paths.list" ] || { echo unknown; return; }
-  while read -r row_package logical apk expected extra; do
-    [ -n "$row_package" ] || continue
-    if [ -n "$extra" ] || ! dm_extra_row_allowed "$row_package" "$logical" "$apk" "$expected"; then unknown=1; continue; fi
-    [ "$row_package" = "$package" ] || continue
-    path=$(dm_extra_actual "$logical") || { unknown=1; continue; }
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    seen=1
-    dm_extra_directory_ok "$path" || { unknown=1; continue; }
-    state=$(dm_mount_state "$path")
-    case "$state" in
-      owned) ;;
-      none) if dm_extra_hash_ok "$path" "$apk" "$expected"; then uncovered=1; else unknown=1; fi ;;
-      *) unknown=1 ;;
-    esac
-  done < "$MODDIR/extra-mask-paths.list"
-  if [ "$unknown" = "1" ]; then echo unknown
-  elif [ "$seen" = "0" ] || [ "$uncovered" = "1" ]; then echo uncovered
-  else echo covered; fi
-}
-dm_list_paths() {
+
+dm_list_data_app_paths() {
   local package="$1" found path
   DM_PATHS=""
-  dm_allowed_package "$package" && dm_root_ok || return 1
-  found=$(find "$DM_APP_ROOT" -mindepth 1 -maxdepth 2 -name "$package-*" -print 2>&1) || return 1
+  dm_allowed_package "$package" && dm_root_ok || return 0
+  found=$(find "$DM_APP_ROOT" -mindepth 1 -maxdepth 2 -type d -name "$package-*" -print 2>/dev/null) || return 0
   [ -n "$found" ] || return 0
   while IFS= read -r path; do
     [ -n "$path" ] || continue
-    dm_valid_path "$package" "$path" || return 1
-    if [ -n "$DM_PATHS" ]; then DM_PATHS="$DM_PATHS
-$path"; else DM_PATHS="$path"; fi
+    dm_safe_target_dir "$path" || continue
+    if [ -n "$DM_PATHS" ]; then
+      DM_PATHS="$DM_PATHS
+$path"
+    else
+      DM_PATHS="$path"
+    fi
   done <<__DM_FOUND_PATHS__
 $found
 __DM_FOUND_PATHS__
 }
-dm_mount_state() {
-  local path="$1" state
-  [ -r "$DM_MOUNTINFO" ] || { echo unknown; return; }
-  state=$(awk -v path="$path" -v source="$DM_SOURCE" '
-    function opt(s,o) { return index("," s ",","," o ",")>0 }
-    NF {
-      lines++
-      valid_separator=0
-      for(i=7;i<=NF;i++) if($i=="-") { valid_separator=i; break }
-      if($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3 !~ /^[0-9]+:[0-9]+$/ ||
-         !valid_separator || NF<valid_separator+3) bad=1
-    }
-    $5==path {
-      matches++
-      split_at=0
-      for(i=7;i<=NF;i++) if($i=="-") { split_at=i; break }
-      if(!split_at || NF<split_at+3) { bad=1; next }
-      if($(split_at+1)!="tmpfs" || $(split_at+2)!=source || $4!="/") { foreign=1; next }
-      owned++
-      if(!opt($6,"nodev") || !opt($6,"nosuid") || !opt($6,"noexec") ||
-         !(opt($(split_at+3),"mode=755") || opt($(split_at+3),"mode=0755"))) unsafe=1
-    }
-    END {
-      if(!lines || bad) print "unknown"
-      else if(foreign) print "foreign"
-      else if(!matches) print "none"
-      else if(owned && unsafe) print "owned-unsafe"
-      else if(owned) print "owned"
-      else print "unknown"
-    }' "$DM_MOUNTINFO" 2>/dev/null) || state=unknown
-  case "$state" in owned|owned-unsafe|foreign|none) echo "$state" ;; *) echo unknown ;; esac
+
+dm_std_dir_target() {
+  case "$1" in
+    system/product/*)
+      if [ -d /product ]; then printf '/product/%s\n' "${1#system/product/}"
+      else printf '/%s\n' "$1"; fi ;;
+    system/*) printf '/%s\n' "$1" ;;
+    *) return 1 ;;
+  esac
 }
-dm_add_record() {
-  local package="$1" path="$2"
-  if [ -n "$DM_RECORDS" ]; then DM_RECORDS="$DM_RECORDS
-$DM_THIS_BOOT $package $path"; else DM_RECORDS="$DM_THIS_BOOT $package $path"; fi
+
+dm_std_dir_package() {
+  case "$1" in
+    *MIUIGuardProvider) echo com.miui.guardprovider ;;
+    *com.mobiletools.systemhelper) echo com.mobiletools.systemhelper ;;
+    *MiTrustService) echo com.xiaomi.trustservice ;;
+    *AnalyticsCore) echo com.miui.analytics ;;
+    *AutoRegistration) echo com.xiaomi.registration ;;
+    *) return 1 ;;
+  esac
 }
-dm_write_records() {
-  if [ -z "$DM_RECORDS" ]; then rm -f "$STATE_DIR/dm.boot"; return; fi
-  rt_lines "$DM_RECORDS" > "$STATE_DIR/dm.boot.tmp.$$" &&
-    chmod 0600 "$STATE_DIR/dm.boot.tmp.$$" && mv -f "$STATE_DIR/dm.boot.tmp.$$" "$STATE_DIR/dm.boot"
-}
-dm_get_boot() {
-  DM_THIS_BOOT=$(cat "$DM_BOOTID" 2>/dev/null)
-  case "$DM_THIS_BOOT" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
-}
+
+# mode="post-mount" also checks the 5 standard directories in case the mounter missed any.
+# mode="early" (Magisk post-fs-data) only mounts /data/app + extra + discovered paths, letting Magic Mount handle the 5 standard dirs.
 dm_apply() {
-  local package path state failed=0
+  local mode="${1:-post-mount}" package path relative target failed=0
   dm_active || return 0
   dm_namespace_ok && dm_get_boot || return 1
   init_state || return 1
-  DM_RECORDS=""
-  while IFS= read -r package; do
-    [ -n "$package" ] || continue
-    dm_allowed_package "$package" || { failed=1; continue; }
-    dm_list_paths "$package" || { failed=1; continue; }
-    while IFS= read -r path; do
-      [ -n "$path" ] || continue
-      state=$(dm_mount_state "$path")
-      case "$state" in
-        owned) dm_add_record "$package" "$path"; continue ;;
-        none) ;;
-        *) failed=1; continue ;;
-      esac
-      dm_active || { failed=1; break; }
-      dm_valid_path "$package" "$path" || { failed=1; continue; }
-      if mount -t tmpfs -o mode=0755,nodev,nosuid,noexec "$DM_SOURCE" "$path" >/dev/null 2>&1; then
-        state=$(dm_mount_state "$path")
-        if [ "$state" = "owned" ]; then dm_add_record "$package" "$path"; else failed=1; fi
-      else failed=1; fi
-    done <<__DM_APPLY_PATHS__
+  dm_load_existing_records
+
+  # 1. /data/app update copies for all 5 target packages
+  if [ -r "$MODDIR/masked-packages.list" ]; then
+    while IFS= read -r package; do
+      [ -n "$package" ] || continue
+      dm_allowed_package "$package" || continue
+      dm_list_data_app_paths "$package"
+      while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        dm_mount_one "$package" "$path" || failed=1
+      done <<__DM_APPLY_DATA__
 $DM_PATHS
-__DM_APPLY_PATHS__
-  done < "$MODDIR/masked-packages.list"
-  dm_apply_extra || failed=1
+__DM_APPLY_DATA__
+    done < "$MODDIR/masked-packages.list"
+  fi
+
+  # 2. Known extra Xiaomi paths (no hash check; mounts only if APK exists)
+  if [ -r "$MODDIR/extra-mask-paths.list" ]; then
+    while read -r package path _; do
+      [ -n "$package" ] && [ -n "$path" ] || continue
+      dm_allowed_package "$package" || continue
+      dm_mount_one "$package" "$path" || failed=1
+    done < "$MODDIR/extra-mask-paths.list"
+  fi
+
+  # 3. Dynamically discovered codePaths saved from previous boots / install
+  if [ -r "$DM_DISCOVERED_FILE" ]; then
+    while read -r package path _; do
+      [ -n "$package" ] && [ -n "$path" ] || continue
+      dm_allowed_package "$package" || continue
+      dm_mount_one "$package" "$path" || failed=1
+    done < "$DM_DISCOVERED_FILE"
+  fi
+
+  # 4. In post-mount mode (after OverlayFS/Hybrid Mount), fallback-mask any standard dir that still leaks an APK
+  if [ "$mode" = "post-mount" ] && [ -r "$MODDIR/masked-directories.list" ]; then
+    while IFS= read -r relative; do
+      [ -n "$relative" ] || continue
+      target=$(dm_std_dir_target "$relative") || continue
+      package=$(dm_std_dir_package "$relative") || continue
+      dm_mount_one "$package" "$target" || failed=1
+    done < "$MODDIR/masked-directories.list"
+  fi
+
   dm_write_records || failed=1
   return "$failed"
 }
-dm_package_status() {
-  local package="$1" path state seen=0 uncovered=0 unknown=0
-  if ! dm_namespace_ok || ! dm_list_paths "$package"; then echo unknown; return; fi
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    seen=1
-    state=$(dm_mount_state "$path")
-    case "$state" in owned) ;; none) uncovered=1 ;; *) unknown=1 ;; esac
-  done <<__DM_STATUS_PATHS__
-$DM_PATHS
-__DM_STATUS_PATHS__
-  if [ "$unknown" = "1" ]; then echo unknown
-  elif [ "$seen" = "0" ] || [ "$uncovered" = "1" ]; then echo uncovered
-  else echo covered; fi
-}
-dm_cleanup() {
-  local paths path package state remaining failed=0 matched loops
-  dm_namespace_ok && dm_get_boot || return 1
-  [ -r "$DM_MOUNTINFO" ] || return 1
+
+# Discover real codePaths via `pm path` and persist new entries (writes disk only on change).
+dm_discover_paths() {
+  local package raw line apk dir existing merged changed=0
+  [ -r "$MODDIR/masked-packages.list" ] || return 0
   init_state || return 1
-  paths=$(dm_current_paths) || return 1
-  DM_RECORDS=""
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    state=$(dm_mount_state "$path")
-    [ "$state" != "none" ] || continue
-    matched=0
-    while IFS= read -r package; do
-      [ -n "$package" ] || continue
-      if dm_valid_owned_path "$package" "$path"; then matched=1; break; fi
-    done < "$MODDIR/masked-packages.list"
-    [ "$matched" = "1" ] || { failed=1; continue; }
-    loops=0
-    while :; do
-      state=$(dm_mount_state "$path")
-      case "$state" in
-        none) break ;;
-        owned|owned-unsafe)
-          if ! umount "$path" >/dev/null 2>&1; then failed=1; dm_add_record "$package" "$path"; break; fi
-          loops=$((loops+1))
-          if [ "$loops" -ge 8 ]; then failed=1; dm_add_record "$package" "$path"; break; fi
+  existing=""
+  [ -r "$DM_DISCOVERED_FILE" ] && existing=$(cat "$DM_DISCOVERED_FILE" 2>/dev/null)
+  merged="$existing"
+
+  while IFS= read -r package; do
+    [ -n "$package" ] || continue
+    dm_allowed_package "$package" || continue
+    raw=$(pm path --user 0 "$package" 2>/dev/null)
+    [ -n "$raw" ] || raw=$(pm path "$package" 2>/dev/null)
+    [ -n "$raw" ] || continue
+    while IFS= read -r line; do
+      case "$line" in
+        package:*.apk)
+          apk=${line#package:}
+          dir=${apk%/*}
+          dm_safe_target_dir "$dir" || continue
+          case "
+$merged
+" in
+            *"
+$package $dir
+"*) ;;
+            *)
+              if [ -n "$merged" ]; then
+                merged="$merged
+$package $dir"
+              else
+                merged="$package $dir"
+              fi
+              changed=1
+              log_event "DISCOVER $package -> $dir"
+              ;;
+          esac
           ;;
-        *) failed=1; dm_add_record "$package" "$path"; break ;;
       esac
+    done <<__DM_PM_PATHS__
+$raw
+__DM_PM_PATHS__
+  done < "$MODDIR/masked-packages.list"
+
+  if [ "$changed" = "1" ]; then
+    rt_lines "$merged" | awk 'NF==2 && !seen[$0]++' > "$DM_DISCOVERED_FILE.tmp.$$" &&
+      chmod 0600 "$DM_DISCOVERED_FILE.tmp.$$" &&
+      mv -f "$DM_DISCOVERED_FILE.tmp.$$" "$DM_DISCOVERED_FILE"
+  fi
+  return 0
+}
+
+dm_current_paths() {
+  local boot pkg path
+  dm_namespace_ok && dm_get_boot || return 1
+  [ -r "$STATE_DIR/dm.boot" ] || return 0
+  while read -r boot pkg path; do
+    [ "$boot" = "$DM_THIS_BOOT" ] && [ -n "$path" ] || continue
+    if dm_is_tmpfs_mounted "$path"; then
+      printf '%s\n' "$path"
+    fi
+  done < "$STATE_DIR/dm.boot"
+}
+
+dm_cleanup() {
+  local boot pkg path failed=0 loops
+  dm_namespace_ok && dm_get_boot || return 1
+  init_state || return 1
+  [ -r "$STATE_DIR/dm.boot" ] || return 0
+  DM_RECORDS=""
+  while read -r boot pkg path; do
+    [ "$boot" = "$DM_THIS_BOOT" ] && [ -n "$path" ] || continue
+    dm_allowed_package "$pkg" || continue
+    loops=0
+    while dm_is_tmpfs_mounted "$path"; do
+      if ! umount "$path" >/dev/null 2>&1; then
+        umount -l "$path" >/dev/null 2>&1 || { failed=1; dm_add_record "$pkg" "$path"; break; }
+      fi
+      loops=$((loops + 1))
+      if [ "$loops" -ge 8 ]; then
+        failed=1
+        dm_add_record "$pkg" "$path"
+        break
+      fi
     done
-  done <<__DM_CLEANUP_PATHS__
-$paths
-__DM_CLEANUP_PATHS__
+  done < "$STATE_DIR/dm.boot"
   dm_write_records || failed=1
   return "$failed"
 }
