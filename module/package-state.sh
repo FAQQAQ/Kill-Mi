@@ -186,15 +186,9 @@ __PS_RESTORE_ROW__
       esac
       if [ "$current" = "$original" ]; then rm -f "$path" || failed=1; continue; fi
       # A missing masked APK can reset its parent to default. Also undo our
-      # disable-user fallback, while preserving later explicit 1/2/4 overrides.
+      # disable-user fallback for all 5 target packages, while preserving later explicit 1/2/4 overrides.
       case "$current" in
-        0) ;;
-        3)
-          if [ "$package" != com.miui.analytics ]; then
-            rm -f "$path" || failed=1
-            continue
-          fi
-          ;;
+        0|3) ;;
         *) rm -f "$path" || failed=1; continue ;;
       esac
       if ! pm "$verb" --user "$user" "$package" >/dev/null 2>&1; then
