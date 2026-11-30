@@ -2,6 +2,7 @@
 # Sourced by module scripts and the self-contained uninstall recovery copy.
 STATE_DIR=/data/adb/xsof_guard_local
 MODULE_DIR=/data/adb/modules/xsof_guard_local
+MOD_VERSION=v1.1.0
 LOCKED=0
 
 . "$MODDIR/runtime.sh"
@@ -13,12 +14,27 @@ init_state() {
   rt_install_exec "创建原状态保存目录" rt_ensure_dir "$STATE_DIR/original" || return 1
   rt_install_exec "创建恢复脚本目录" rt_ensure_dir "$STATE_DIR/recovery" || return 1
   rt_install_exec "设置保存目录权限（0700）" chmod 0700 "$STATE_DIR" "$STATE_DIR/original" "$STATE_DIR/recovery" || return 1
-  rt_install_exec "清理四个旧记录文件" rm -f "$STATE_DIR/events.log" "$STATE_DIR/events.previous.log" \
-    "$STATE_DIR/recovery-output.log" "$STATE_DIR/firewall.last" || return 1
+  rm -f "$STATE_DIR/events.previous.log" "$STATE_DIR/recovery-output.log" "$STATE_DIR/firewall.last" 2>/dev/null || :
 }
+
+# Bounded event log: only called on actual state changes or errors (never on no-op polls).
 log_event() {
-  :
+  local msg="$1" log_file="$STATE_DIR/events.log" ts count
+  [ -n "$msg" ] && [ -d "$STATE_DIR" ] || return 0
+  ts=$(date '+%m-%d %H:%M:%S' 2>/dev/null)
+  printf '[%s] %s\n' "${ts:-boot}" "$msg" >> "$log_file" 2>/dev/null || return 0
+  chmod 0600 "$log_file" 2>/dev/null || :
+  count=$(wc -l < "$log_file" 2>/dev/null | tr -d '[:space:]')
+  case "$count" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ "$count" -gt 240 ]; then
+    tail -n 200 "$log_file" > "$log_file.tmp.$$" 2>/dev/null &&
+      chmod 0600 "$log_file.tmp.$$" 2>/dev/null &&
+      mv -f "$log_file.tmp.$$" "$log_file" 2>/dev/null || rm -f "$log_file.tmp.$$" 2>/dev/null
+  fi
 }
+
 release_lock() {
   if [ "$LOCKED" = "1" ]; then
     rt_install_exec "清理模块操作锁记录" rm -f "$STATE_DIR/lock/pid" "$STATE_DIR/lock/boot"
@@ -26,6 +42,7 @@ release_lock() {
     LOCKED=0
   fi
 }
+
 acquire_lock() {
   local tries=0 owner saved_boot this_boot lock_error lock_rc=0
   this_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -37,7 +54,6 @@ acquire_lock() {
     case "$owner" in
       ''|*[!0-9]*)
         if [ "$tries" -ge 5 ]; then
-          # Remove only an empty, abandoned initialization lock.
           rmdir "$STATE_DIR/lock" 2>/dev/null
         fi
         ;;
@@ -63,6 +79,7 @@ acquire_lock() {
   rt_install_write "写入锁的启动标识" "$STATE_DIR/lock/boot" "$this_boot"
   rt_install_write "写入锁的进程号" "$STATE_DIR/lock/pid" "$$"
 }
+
 wait_pm() {
   local tries=0
   while [ "$tries" -lt 120 ]; do
@@ -72,6 +89,7 @@ wait_pm() {
   done
   return 1
 }
+
 load_dump() {
   DUMP_ERROR=""
   DUMP_RC=0
@@ -92,6 +110,7 @@ load_dump() {
     return 1
   fi
 }
+
 component_state() {
   local parsed
   parsed=$(rt_lines "$DUMP" |
@@ -101,10 +120,12 @@ component_state() {
     }
   case "$parsed" in default|enabled|disabled|absent|user-absent|unknown) echo "$parsed" ;; *) echo unknown ;; esac
 }
+
 component_diagnostic() {
   rt_lines "$DUMP" |
     awk -v component="$1" -v user_id=0 -v diagnose=1 -f "$MODDIR/read-component.awk"
 }
+
 is_target() {
   case "$1" in
     com.miui.securitycenter/com.xiaomi.security.xsof.frauddetection.service.MiFraudDetectionService|\
@@ -115,9 +136,11 @@ is_target() {
     *) return 1 ;;
   esac
 }
+
 backup_path() {
   printf '%s/original/%s.state\n' "$STATE_DIR" "${1#*/}"
 }
+
 save_original() {
   local target="$1" state="$2" path saved
   path=$(backup_path "$target")
@@ -129,17 +152,33 @@ save_original() {
   printf '%s\n' "$state" > "$path.tmp.$$" &&
     chmod 0600 "$path.tmp.$$" && mv -f "$path.tmp.$$" "$path"
 }
+
+# Only copy recovery scripts when missing or module version changed (avoids flash wear).
 ensure_recovery() {
-  local file
-  for file in lib.sh runtime.sh firewall.sh read-component.awk components.list recover.sh \
-      privacy-targets.sh read-package.awk registration-components.list \
-      data-mask.sh masked-packages.list extra-mask-paths.list package-state.sh; do
+  local file force="${1:-0}" need_copy=0
+  local files="lib.sh runtime.sh firewall.sh read-component.awk components.list recover.sh privacy-targets.sh read-package.awk registration-components.list data-mask.sh masked-packages.list extra-mask-paths.list package-state.sh"
+  if [ "$force" = "1" ] || [ "$(cat "$STATE_DIR/recovery/.version" 2>/dev/null)" != "$MOD_VERSION" ]; then
+    need_copy=1
+  else
+    for file in $files; do
+      if [ ! -f "$STATE_DIR/recovery/$file" ]; then
+        need_copy=1
+        break
+      fi
+    done
+  fi
+  [ "$need_copy" = "1" ] || return 0
+  for file in $files; do
     cp "$MODDIR/$file" "$STATE_DIR/recovery/$file.tmp" &&
       chmod 0600 "$STATE_DIR/recovery/$file.tmp" &&
       mv -f "$STATE_DIR/recovery/$file.tmp" "$STATE_DIR/recovery/$file" || return 1
   done
+  printf '%s\n' "$MOD_VERSION" > "$STATE_DIR/recovery/.version.tmp" &&
+    chmod 0600 "$STATE_DIR/recovery/.version.tmp" &&
+    mv -f "$STATE_DIR/recovery/.version.tmp" "$STATE_DIR/recovery/.version" || return 1
   rm -f "$STATE_DIR/recovery/legacy-uid-cleanup.sh"
 }
+
 apply_components() {
   local target before after output failed=0
   init_state || return 1
@@ -148,11 +187,10 @@ apply_components() {
   trap 'release_lock; exit 1' INT TERM
   if [ -f "$MODULE_DIR/disable" ] || [ -f "$MODULE_DIR/remove" ] ||
      [ -f "$STATE_DIR/uninstall.pending" ]; then release_lock; return 0; fi
-  ensure_recovery || { log_event "FAIL recovery-copy"; release_lock; return 1; }
   load_dump || { log_event "FAIL package-dump :: $DUMP_ERROR"; release_lock; return 1; }
   while IFS= read -r target; do
     [ -n "$target" ] || continue
-    is_target "$target" || { log_event "FAIL unexpected-target"; failed=1; continue; }
+    is_target "$target" || { failed=1; continue; }
     before=$(component_state "$target")
     case "$before" in
       absent|user-absent) continue ;;
@@ -161,7 +199,7 @@ apply_components() {
       *) failed=1; continue ;;
     esac
     save_original "$target" "$before" || {
-      log_event "FAIL backup $target ; no change"; failed=1; continue;
+      log_event "FAIL backup $target ; no change"; failed=1; continue
     }
     [ "$before" = "disabled" ] && continue
     if [ -f "$MODULE_DIR/disable" ] || [ -f "$MODULE_DIR/remove" ] ||
@@ -172,15 +210,16 @@ apply_components() {
     fi
     if load_dump; then after=$(component_state "$target"); else after=unknown; fi
     if [ "$after" = "disabled" ]; then
-      log_event "DISABLED $target ; original=$before"
+      log_event "DISABLED ${target#*/} (was $before)"
     else
-      log_event "FAIL verify $target ; observed=$after :: $output"
+      log_event "FAIL verify ${target#*/} ; observed=$after"
       failed=1
     fi
   done < "$MODDIR/components.list"
   release_lock
   return "$failed"
 }
+
 restore_components() {
   local target original current expected verb output path failed=0
   init_state || return 1
@@ -203,7 +242,6 @@ restore_components() {
     current=$(component_state "$target")
     case "$current" in
       absent|user-absent)
-        log_event "RESTORE-SKIP absent $target"
         rm -f "$path"
         continue
         ;;
@@ -211,14 +249,7 @@ restore_components() {
         log_event "FAIL restore unknown $target"; failed=1; continue
         ;;
     esac
-    if [ "$current" = "$original" ]; then
-      log_event "RESTORED unchanged $target ; state=$original"
-      rm -f "$path"
-      continue
-    fi
-    # Respect a later user/other-module override; only undo our disabled state.
-    if [ "$current" != "disabled" ]; then
-      log_event "RESTORE-SKIP external-change $target ; current=$current"
+    if [ "$current" = "$original" ] || [ "$current" != "disabled" ]; then
       rm -f "$path"
       continue
     fi
@@ -228,10 +259,10 @@ restore_components() {
     fi
     if load_dump; then expected=$(component_state "$target"); else expected=unknown; fi
     if [ "$expected" = "$original" ]; then
-      log_event "RESTORED $target ; state=$original"
+      log_event "RESTORED ${target#*/} -> $original"
       rm -f "$path"
     else
-      log_event "FAIL restore-verify $target ; observed=$expected"
+      log_event "FAIL restore-verify ${target#*/} ; observed=$expected"
       failed=1
     fi
   done < "$MODDIR/components.list"
