@@ -236,7 +236,6 @@ fw_apply() {
   trap release_lock EXIT
   trap 'release_lock; exit 1' INT TERM
   fw_setup
-  ensure_recovery || { fw_note "恢复文件保存失败；不建立新规则"; release_lock; return 1; }
   if [ -f "$MODULE_DIR/disable" ] || [ -f "$MODULE_DIR/remove" ] ||
      [ -f "$STATE_DIR/uninstall.pending" ]; then
     fw_clear_family 4
@@ -248,7 +247,7 @@ fw_apply() {
     # Never retain a potentially reassigned UID after losing package attribution.
     fw_clear_family 4
     fw_clear_family 6
-    fw_note "包 UID 查询失败；已尝试撤销旧规则"
+    log_event "FW 包 UID 查询失败；已撤销旧规则"
     release_lock
     return 1
   fi
@@ -264,9 +263,34 @@ fw_apply() {
   fw_apply_family 4 || a=1
   fw_apply_family 6 || b=1
   [ "$a$b" = "00" ] || result=1
-  fw_note "SystemHelper=$FW_SYSTEMHELPER:$FW_SYSTEMHELPER_UID GuardProvider=$FW_GUARDPROVIDER:$FW_GUARDPROVIDER_UID IPv4=$((1-a)) IPv6=$((1-b))"
+  if [ "$result" != "0" ]; then
+    log_event "FW 规则应用异常 (v4=$((1-a)) v6=$((1-b)) uids=${FW_UIDS:-none})"
+  fi
   release_lock
   return "$result"
+}
+
+fw_status_summary() {
+  local rules4 uids4 count4
+  fw_setup
+  FW_SUMMARY_STATE=idle
+  FW_SUMMARY_COUNT=0
+  FW_SUMMARY_UIDS=""
+  if [ -z "$FW4" ]; then
+    FW_SUMMARY_STATE=unavailable
+    return 0
+  fi
+  rules4=$(fw_run 4 -S "$FW_CHAIN" 2>/dev/null) || return 0
+  uids4=$(rt_lines "$rules4" | awk -v c="$FW_CHAIN" -v tag="$FW_TAG" '
+    { gsub(/"/, "") }
+    $1=="-A" && $2==c && $4=="owner" && $5=="--uid-owner" && $10==tag && $12=="DROP" {
+      if (!seen[$6]++) print $6
+    }')
+  if [ -n "$uids4" ]; then
+    FW_SUMMARY_STATE=active
+    FW_SUMMARY_UIDS=$(rt_lines "$uids4" | tr '\n' ' ' | awk '{$1=$1; print}')
+    FW_SUMMARY_COUNT=$(rt_lines "$uids4" | wc -l | tr -d '[:space:]')
+  fi
 }
 fw_clear() {
   local result=0
