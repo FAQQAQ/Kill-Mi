@@ -4,8 +4,11 @@ MODDIR=${0%/*}
 . "$MODDIR/hosts-lib.sh"
 . "$MODDIR/data-mask.sh"
 init_state || exit 1
-# Only this boot entry writes early mounts. Do not wait for hosts/PM locks first.
-dm_apply || :
+# On Magisk (no post-mount.sh), apply early mounts for /data/app and discovered paths now.
+# On KernelSU / APatch, defer fallback tmpfs masking to post-mount.sh so OverlayFS / Hybrid Mount runs first.
+if [ "${KSU:-}" != "true" ] && [ "${APATCH:-}" != "true" ]; then
+  dm_apply early || :
+fi
 acquire_lock || exit 1
 trap release_lock EXIT
 trap 'release_lock; exit 1' INT TERM
