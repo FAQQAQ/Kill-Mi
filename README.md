@@ -13,13 +13,12 @@
 1. **KernelSU / SukiSU 用户**需安装 Hybrid Mount 或其他适用的挂载元模块。Magisk 使用自身的模块挂载机制。
 2. 根据提示安装模块，音量加确认、音量减取消，安装完成后重启。如果检测到去广告等其他模块冲突，本模块会自动关闭自己的 hosts 屏蔽。
 3. Enjoy！
-请仔细排查冲突模块，特别是去广告类，可能会导致安装失败。
 
 ## 模块有什么影响吗？
 
 有。地震预警、地震监测志愿者、报警快速定位等功能可能不可用，相关反诈功能也会受影响。
 
-ADB 安装验证、运营商设备注册、云查杀及部分云端规则更新也可能受影响。WebUI 关闭 hosts 并重启后，可以撤销这一层域名屏蔽；目录遮蔽、组件禁用和 UID 防火墙兜底仍然生效。
+ADB 安装验证、运营商设备注册、云查杀及部分云端规则更新也可能受影响。WebUI 关闭 hosts 并重启后，可以撤销这一层域名屏蔽；目录遮蔽、组件禁用和 UID 防火墙仍然生效。
 
 部分域名由多项业务共用，按整个域名屏蔽会一起影响这些功能。检测到其他模块提供标准 hosts 文件时，自动关闭的是**本模块的 hosts 屏蔽**，方便把域名交给现有软件处理；21 个域名可以在 WebUI 中查看、复制。
 
@@ -27,6 +26,6 @@ ADB 安装验证、运营商设备注册、云查杀及部分云端规则更新�
 
 ---
 
-模块源码放在 [module/](module/)；打包时进入该文件夹，压缩里面的内容即可。逆向分析资料见 [HyperOS4-XSOF Analysis](https://github.com/FAQQAQ/HyperOS4-XSOF-Analysis)。
+模块源码放在 [module/](module/)；逆向分析资料见 [HyperOS4-XSOF Analysis](https://github.com/FAQQAQ/HyperOS4-XSOF-Analysis)。
 
 安装入口沿用 [Magisk 模板](https://github.com/topjohnwu/Magisk/blob/master/scripts/module_installer.sh)，本模块由GPT-6.1 Sol辅助制作，该上游采用 [GPL-3.0](https://github.com/topjohnwu/Magisk/blob/master/LICENSE)。
