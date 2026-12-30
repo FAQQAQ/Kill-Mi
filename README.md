@@ -115,4 +115,4 @@ cd module && zip -r ../Kill-Mi.zip . -x '*.DS_Store' '__MACOSX/*'
 
 - **逆向分析资料**：[HyperOS4-XSOF-Analysis](https://github.com/FAQQAQ/HyperOS4-XSOF-Analysis)
 - **作者**：GitHub [@FAQQAQ](https://github.com/FAQQAQ)
-- **鸣谢**：安装脚本模板沿用 [Magisk `module_installer.sh`](https://github.com/topjohnwu/Magisk/blob/master/scripts/module_installer.sh)（[GPL-3.0](https://github.com/topjohnwu/Magisk/blob/master/LICENSE)）；本模块由 GPT-6.3 Astra 与 Antigravity 辅助制作。
+- **鸣谢**：安装脚本模板沿用 [Magisk `module_installer.sh`](https://github.com/topjohnwu/Magisk/blob/master/scripts/module_installer.sh)（[GPL-3.0](https://github.com/topjohnwu/Magisk/blob/master/LICENSE)）；本模块由 GPT-6.3 Astra 与 Gemini Neon 辅助制作。
