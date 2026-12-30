@@ -2,7 +2,7 @@
 
 # Kill Mi
 
-**针对小米 HyperOS / MIUI 的 XSOF、反诈组件与部分系统遥测屏蔽模块**
+**针对小米 HyperOS 4 的 XSOF、反诈组件与部分系统遥测屏蔽模块**
 
 [![Release](https://img.shields.io/github/v/release/FAQQAQ/Kill-Mi?style=flat-square&label=Release)](https://github.com/FAQQAQ/Kill-Mi/releases)
 [![Stars](https://img.shields.io/github/stars/FAQQAQ/Kill-Mi?style=flat-square&label=Stars)](https://github.com/FAQQAQ/Kill-Mi/stargazers)
