@@ -5,6 +5,8 @@
 **针对小米 HyperOS / MIUI 的 XSOF、反诈组件与部分系统遥测屏蔽模块**
 
 [![Release](https://img.shields.io/github/v/release/FAQQAQ/Kill-Mi?style=flat-square&label=Release)](https://github.com/FAQQAQ/Kill-Mi/releases)
+[![Stars](https://img.shields.io/github/stars/FAQQAQ/Kill-Mi?style=flat-square&label=Stars)](https://github.com/FAQQAQ/Kill-Mi/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/FAQQAQ/Kill-Mi/total?style=flat-square&label=Downloads)](https://github.com/FAQQAQ/Kill-Mi/releases)
 [![License](https://img.shields.io/github/license/FAQQAQ/Kill-Mi?style=flat-square)](LICENSE)
 ![Root](https://img.shields.io/badge/Root-Magisk%20%7C%20KernelSU%20%7C%20APatch-4c1?style=flat-square)
 
@@ -115,4 +117,8 @@ cd module && zip -r ../Kill-Mi.zip . -x '*.DS_Store' '__MACOSX/*'
 
 - **逆向分析资料**：[HyperOS4-XSOF-Analysis](https://github.com/FAQQAQ/HyperOS4-XSOF-Analysis)
 - **作者**：GitHub [@FAQQAQ](https://github.com/FAQQAQ)
-- **鸣谢**：安装脚本模板沿用 [Magisk `module_installer.sh`](https://github.com/topjohnwu/Magisk/blob/master/scripts/module_installer.sh)（[GPL-3.0](https://github.com/topjohnwu/Magisk/blob/master/LICENSE)）；本模块由 GPT-6.3 Astra 与 Gemini Neon 辅助制作。
+- **鸣谢**：安装脚本模板沿用 [Magisk `module_installer.sh`](https://github.com/topjohnwu/Magisk/blob/master/scripts/module_installer.sh)（[GPL-3.0](https://github.com/FAQQAQ/Kill-Mi/blob/main/LICENSE)）；本模块由 GPT-6.3 Astra 与 Antigravity 辅助制作。
+
+---
+
+<p align="center">如果这个模块对你有帮助，欢迎顺手点个 ⭐ Star 支持一下！</p>
